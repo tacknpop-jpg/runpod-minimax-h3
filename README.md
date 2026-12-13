@@ -1,0 +1,1 @@
+# runpod-minimax-h3
