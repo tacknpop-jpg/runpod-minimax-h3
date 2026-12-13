@@ -1,0 +1,50 @@
+name: build-h3-image-crane
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  append:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Install crane
+        run: |
+          curl -sL https://github.com/google/go-containerregistry/releases/download/v0.20.4/go-containerregistry_Linux_x86_64.tar.gz -o /tmp/crane.tgz
+          tar -xzf /tmp/crane.tgz -C /tmp crane
+          sudo install -m 0755 /tmp/crane /usr/local/bin/crane
+          crane version
+      - name: Log in to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build layers
+        run: |
+          set -euo pipefail
+          mkdir -p work layers
+          make_layer () {
+            local url="$1" destdir="$2" fname="$3" out="$4"
+            mkdir -p "work/$destdir"
+            curl -fL --retry 3 -o "work/$destdir/$fname" "$url"
+            tar --owner=0 --group=0 --numeric-owner -cf "layers/$out" -C work "$destdir"
+            rm -rf work
+            mkdir -p work
+            df -h /
+          }
+          make_layer "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_fp8_scaled.safetensors" "comfyui/models/diffusion_models" "minimax_h3_fl2va_pruned_fp8_scaled.safetensors" "dit.tar"
+          make_layer "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors" "comfyui/models/text_encoders" "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors" "encoder.tar"
+          make_layer "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors" "comfyui/models/vae" "minimax_h3_video_vae_fp16.safetensors" "video_vae.tar"
+          make_layer "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors" "comfyui/models/vae" "minimax_h3_audio_vae_fp32.safetensors" "audio_vae.tar"
+          make_layer "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors" "comfyui/models/loras" "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors" "lora.tar"
+          ls -la layers
+      - name: Append and push
+        run: |
+          crane append -b runpod/worker-comfyui:5.10.0-base-cuda12.8.1 -f layers/dit.tar -f layers/encoder.tar -f layers/video_vae.tar -f layers/audio_vae.tar -f layers/lora.tar -t ghcr.io/tacknpop-jpg/runpod-minimax-h3:v1
+          crane manifest ghcr.io/tacknpop-jpg/runpod-minimax-h3:v1 | head -c 2000
+          echo
+          crane digest ghcr.io/tacknpop-jpg/runpod-minimax-h3:v1
